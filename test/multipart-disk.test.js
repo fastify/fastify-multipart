@@ -65,6 +65,9 @@ test('should store file on disk, remove on response', async function (t) {
     method: 'POST'
   }
 
+  // the onResponse hook can run before or after the client gets the
+  // response, so listen for it before sending and wait for both
+  const removed = once(ee, 'response')
   const req = http.request(opts)
   form.append('upload', fs.createReadStream(filePath))
 
@@ -74,7 +77,7 @@ test('should store file on disk, remove on response', async function (t) {
   t.assert.strictEqual(res.statusCode, 200)
   res.resume()
   await once(res, 'end')
-  await once(ee, 'response')
+  await removed
 })
 
 test('should store file on disk, remove on response error', async function (t) {
@@ -118,21 +121,20 @@ test('should store file on disk, remove on response error', async function (t) {
     method: 'POST'
   }
 
-  const req = http.request(opts, (res) => {
-    t.assert.strictEqual(res.statusCode, 500)
-    res.resume()
-    res.on('end', () => {
-      t.assert.ok('res ended successfully')
-    })
-  })
+  // the onResponse hook can run before or after the client gets the
+  // response, so listen for it before sending and wait for both
+  const removed = once(ee, 'response')
+  const req = http.request(opts)
   form.append('upload', fs.createReadStream(filePath))
 
-  try {
-    await form.pipe(req)
-  } catch (error) {
-    t.assert.ifError(error, 'formData request pump: no err')
-  }
-  await once(ee, 'response')
+  form.pipe(req)
+
+  const [res] = await once(req, 'response')
+  t.assert.strictEqual(res.statusCode, 500)
+  res.resume()
+  await once(res, 'end')
+  t.assert.ok('res ended successfully')
+  await removed
 })
 
 test('should return saved files and values from saveRequestFiles', async function (t) {
@@ -490,21 +492,20 @@ test('should store file on disk, remove on response error, serial', async functi
       method: 'POST'
     }
 
-    const req = http.request(opts, (res) => {
-      t.assert.strictEqual(res.statusCode, 500)
-      res.resume()
-      res.on('end', () => {
-        t.assert.ok('res ended successfully')
-      })
-    })
+    // the onResponse hook can run before or after the client gets the
+    // response, so listen for it before sending and wait for both
+    const removed = once(ee, 'response')
+    const req = http.request(opts)
     form.append('upload', fs.createReadStream(filePath))
 
-    try {
-      await form.pipe(req)
-    } catch (error) {
-      t.assert.ifError(error, 'formData request pump: no err')
-    }
-    await once(ee, 'response')
+    form.pipe(req)
+
+    const [res] = await once(req, 'response')
+    t.assert.strictEqual(res.statusCode, 500)
+    res.resume()
+    await once(res, 'end')
+    t.assert.ok('res ended successfully')
+    await removed
   }
 
   await send()
