@@ -81,6 +81,9 @@ test('should store file on disk, remove on response when attach fields to body i
     method: 'POST'
   }
 
+  // the onResponse hook can run before or after the client gets the
+  // response, so listen for it before sending and wait for both
+  const removed = once(ee, 'response')
   const req = http.request(opts)
   form.append('upload', fs.createReadStream(filePath))
   form.append('upload', fs.createReadStream(filePath))
@@ -92,7 +95,7 @@ test('should store file on disk, remove on response when attach fields to body i
   t.assert.strictEqual(res.statusCode, 200)
   res.resume()
   await once(res, 'end')
-  await once(ee, 'response')
+  await removed
 })
 
 test('should throw on saving request files when attach fields to body is true but buffer is not stored', async function (t) {
