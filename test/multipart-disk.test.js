@@ -9,7 +9,7 @@ const crypto = require('node:crypto')
 const { Readable } = require('readable-stream')
 const path = require('node:path')
 const fs = require('node:fs')
-const { access } = require('node:fs').promises
+const { access, stat } = require('node:fs').promises
 const EventEmitter = require('node:events')
 // const os = require('node:os')
 const { once } = EventEmitter
@@ -549,6 +549,41 @@ test('should process large files correctly', async function (t) {
     knownLength
   })
 
+  form.pipe(req)
+
+  const [res] = await once(req, 'response')
+  t.assert.strictEqual(res.statusCode, 200)
+  res.resume()
+  await once(res, 'end')
+})
+
+test('should stage saved request files with owner-only permissions', { skip: process.platform === 'win32' }, async function (t) {
+  t.plan(2)
+
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  fastify.register(multipart)
+
+  fastify.post('/', async function (req, reply) {
+    const { files } = await req.saveRequestFiles()
+    const stats = await stat(files[0].filepath)
+    t.assert.strictEqual(stats.mode & 0o777, 0o600)
+    reply.code(200).send()
+  })
+
+  await fastify.listen({ port: 0 })
+
+  const form = new FormData()
+  const req = http.request({
+    protocol: 'http:',
+    hostname: 'localhost',
+    port: fastify.server.address().port,
+    path: '/',
+    headers: form.getHeaders(),
+    method: 'POST'
+  })
+  form.append('upload', fs.createReadStream(filePath))
   form.pipe(req)
 
   const [res] = await once(req, 'response')
