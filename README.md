@@ -25,7 +25,12 @@ npm i @fastify/multipart
 ```js
 const fastify = require('fastify')()
 const fs = require('node:fs')
+const path = require('node:path')
+const { randomUUID } = require('node:crypto')
 const { pipeline } = require('node:stream/promises')
+
+const uploadDir = path.join(__dirname, 'uploads')
+fs.mkdirSync(uploadDir, { recursive: true })
 
 fastify.register(require('@fastify/multipart'))
 
@@ -48,10 +53,8 @@ fastify.post('/', async function (req, reply) {
   //
   // or
 
-  await pipeline(data.file, fs.createWriteStream(data.filename))
-
-  // be careful of permission issues on disk and not overwrite
-  // sensitive files that could cause security risks
+  // `data.filename` is chosen by the client: do not use it as a path on disk
+  await pipeline(data.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
 
   // also, consider that if the file stream is not consumed, the promise will never fulfill
 
@@ -63,6 +66,11 @@ fastify.listen({ port: 3000 }, err => {
   console.log(`server listening on ${fastify.server.address().port}`)
 })
 ```
+
+**Note** about `data.filename`: it is the name sent by the client in the `Content-Disposition` header, so treat it as untrusted input.
+Writing to it directly lets the client choose which file gets written, for example one in the current working directory.
+If you enable the `@fastify/busboy` `preservePath` option, the name is returned unchanged and can contain `../` segments or an absolute path.
+Save uploads under a name your application generates, as in the example above, and keep the original name as metadata if you need it.
 
 **Note** about `data.fields`: `busboy` consumes the multipart in serial order (stream). Therefore, the order of form fields is *VERY IMPORTANT* to how `@fastify/multipart` can display the fields to you.
 We would recommend you place the value fields first before any of the file fields.
@@ -85,7 +93,9 @@ fastify.register(require('@fastify/multipart'), {
 });
 ```
 
-For security reasons, `@fastify/multipart` sets the limit for `parts` and `fileSize` being _1000_ and _1048576_ respectively.
+For security reasons, `@fastify/multipart` defaults `parts` to _1000_ and `fileSize` to the Fastify `bodyLimit` (1 MiB by default).
+
+> **Note**: multipart requests are parsed by a dedicated streaming parser and do not go through Fastify's `bodyLimit` enforcement. `bodyLimit` is only used to compute the per-file `fileSize` default; it is **not** enforced as an aggregate limit across the whole multipart payload. A single request can therefore contain more data than `bodyLimit` once spread across many fields and files, and the route-level `bodyLimit` is not applied to the multipart parser. If you need to bound the total request size, set explicit `fieldSize`, `fields`, `files`, `parts`, and `fileSize` limits and/or enforce a request-size limit upstream.
 
 **Note**: if the file stream that is provided by `data.file` is not consumed, like in the example below with the usage of pipeline, the promise will not be fulfilled at the end of the multipart processing.
 This behavior is inherited from [`@fastify/busboy`](https://github.com/fastify/busboy).
@@ -97,7 +107,7 @@ This behavior is inherited from [`@fastify/busboy`](https://github.com/fastify/b
 
 ```js
 const data = await req.file()
-await pipeline(data.file, fs.createWriteStream(data.filename))
+await pipeline(data.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
 if (data.file.truncated) {
   // you may need to delete the part of the file that has been saved on disk
   // before the `limits.fileSize` has been reached
@@ -120,7 +130,7 @@ Additionally, you can pass per-request options to the  `req.file`, `req.files`, 
 fastify.post('/', async function (req, reply) {
   const options = { limits: { fileSize: 1000 } };
   const data = await req.file(options)
-  await pipeline(data.file, fs.createWriteStream(data.filename))
+  await pipeline(data.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
   reply.send()
 })
 ```
@@ -145,7 +155,7 @@ fastify.post('/', {
 fastify.post('/', async function (req, reply) {
   const parts = req.files()
   for await (const part of parts) {
-    await pipeline(part.file, fs.createWriteStream(part.filename))
+    await pipeline(part.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
   }
   reply.send()
 })
@@ -158,7 +168,7 @@ fastify.post('/upload/raw/any', async function (req, reply) {
   const parts = req.parts()
   for await (const part of parts) {
     if (part.type === 'file') {
-      await pipeline(part.file, fs.createWriteStream(part.filename))
+      await pipeline(part.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
     } else {
       // part.type === 'field
       console.log(part)
@@ -271,7 +281,7 @@ You can also define an `onFile` handler to avoid accumulating all files in memor
 async function onFile(part) {
   // you have access to original request via `this`
   console.log(this.id)
-  await pipeline(part.file, fs.createWriteStream(part.filename))
+  await pipeline(part.file, fs.createWriteStream(path.join(uploadDir, randomUUID())))
 }
 
 fastify.register(require('@fastify/multipart'), { attachFieldsToBody: true, onFile })
@@ -372,6 +382,17 @@ fastify.post('/upload/files', {
 ```
 
 If provided, the `sharedSchemaId` parameter must be a string ID and a shared schema will be added to your fastify instance so you will be able to apply the validation to your service (like in the example mentioned above).
+
+Multipart fields are converted before validation. Repeated field names are grouped into arrays, but a field sent once remains a single field object. This means AJV `coerceTypes: 'array'` will not wrap a single multipart field object in an array for a schema like `myFiles: { type: 'array', items: fastify.getSchema('#mySharedSchema') }`. If a field accepts one or more values, validate both the single-value and repeated-value shapes, then normalize the value in your handler if needed:
+
+```js
+myFiles: {
+  anyOf: [
+    { $ref: '#mySharedSchema' },
+    { type: 'array', items: fastify.getSchema('#mySharedSchema') }
+  ]
+}
+```
 
 The shared schema, that is added, will look like this:
 ```js

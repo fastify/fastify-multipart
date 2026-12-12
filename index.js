@@ -7,6 +7,7 @@ const { createWriteStream } = require('node:fs')
 const { unlink } = require('node:fs/promises')
 const path = require('node:path')
 const { generateId } = require('./lib/generateId')
+const { safeExtension } = require('./lib/sanitize')
 const createError = require('@fastify/error')
 const streamToNull = require('./lib/stream-consumer')
 const deepmergeAll = require('@fastify/deepmerge')({ all: true })
@@ -17,6 +18,12 @@ const secureJSON = require('secure-json-parse')
 const kMultipart = Symbol('multipart')
 const kMultipartHandler = Symbol('multipartHandler')
 const kSavedRequestFilesResult = Symbol('savedRequestFilesResult')
+const kResponseEnded = Symbol('responseEnded')
+// Private brand placed on every file wrapper the plugin itself creates from a
+// genuine multipart part, so saveRequestFiles()/filesFromFields() only ever
+// treat library-created wrappers as uploaded files, never a look-alike object
+// taken from a non-multipart (for example application/json) request body.
+const kFileField = Symbol('fileField')
 
 const PartsLimitError = createError('FST_PARTS_LIMIT', 'reach parts limit', 413)
 const FilesLimitError = createError('FST_FILES_LIMIT', 'reach files limit', 413)
@@ -49,8 +56,8 @@ function busboy (options) {
 function fastifyMultipart (fastify, options, done) {
   options.limits = {
     ...options.limits,
-    parts: options.limits?.parts || 1000,
-    fileSize: options.limits?.fileSize || fastify.initialConfig.bodyLimit
+    parts: options.limits?.parts ?? 1000,
+    fileSize: options.limits?.fileSize ?? fastify.initialConfig.bodyLimit
   }
 
   const attachFieldsToBody = options.attachFieldsToBody
@@ -190,6 +197,7 @@ function fastifyMultipart (fastify, options, done) {
   fastify.decorateRequest(kMultipart, false)
   fastify.decorateRequest(kMultipartHandler, handleMultipart)
   fastify.decorateRequest(kSavedRequestFilesResult, null)
+  fastify.decorateRequest(kResponseEnded, false)
 
   fastify.decorateRequest('parts', getMultipartIterator)
 
@@ -206,7 +214,26 @@ function fastifyMultipart (fastify, options, done) {
   fastify.decorateRequest('cleanRequestFiles', cleanRequestFiles)
 
   fastify.addHook('onResponse', async (request) => {
+    request[kResponseEnded] = true
     await request.cleanRequestFiles()
+  })
+
+  // onResponse fires only when the response emits 'finish'/'error'. If the
+  // client disconnects before the reply is written, reply.raw emits 'close'
+  // without 'finish' and onResponse never runs. Clean the saved temp files on
+  // that premature close, and record that the response ended so files saved
+  // afterwards (a buffered body saved after the disconnect) are cleaned by
+  // saveRequestFiles too.
+  fastify.addHook('onRequest', async (request, reply) => {
+    reply.raw.on('close', () => {
+      if (reply.raw.writableFinished) {
+        // Normal completion: the response finished, so onResponse runs and
+        // cleans. Nothing to do here.
+        return
+      }
+      request[kResponseEnded] = true
+      request.cleanRequestFiles()
+    })
   })
 
   function isMultipart () {
@@ -278,22 +305,29 @@ function fastifyMultipart (fastify, options, done) {
       .on('close', cleanup)
       .on('error', onBusboyError)
 
-    bb.on('partsLimit', function () {
-      const err = new PartsLimitError()
+    // A parser limit is raised between parts, so busboy is holding either a
+    // part it has just finished or one it has only just opened -- `fieldsLimit`
+    // suppresses further fields but keeps emitting files. Either way the
+    // consumer still has to read that part before it can observe the limit
+    // error, and tearing the pipe down here stops it ever getting there: a
+    // finished part would be handed over already closed and never settle, and a
+    // part still arriving would never receive the rest of its body. Deliver the
+    // error and leave the pipe alone; the normal end-of-request path unpipes.
+    function onLimit (err) {
       onError(err)
-      process.nextTick(() => cleanup(err))
+      process.nextTick(() => cleanup(err, true))
+    }
+
+    bb.on('partsLimit', function () {
+      onLimit(new PartsLimitError())
     })
 
     bb.on('filesLimit', function () {
-      const err = new FilesLimitError()
-      onError(err)
-      process.nextTick(() => cleanup(err))
+      onLimit(new FilesLimitError())
     })
 
     bb.on('fieldsLimit', function () {
-      const err = new FieldsLimitError()
-      onError(err)
-      process.nextTick(() => cleanup(err))
+      onLimit(new FieldsLimitError())
     })
 
     request.once('data', onFirstData)
@@ -410,6 +444,14 @@ function fastifyMultipart (fastify, options, done) {
         }
       }
 
+      // Brand this wrapper as library-created so filesFromFields() only accepts
+      // wrappers the plugin built, never a look-alike object taken from a
+      // non-multipart body. The brand is a module-private Symbol, so a request
+      // body cannot forge it, and it is enumerable so a shallow clone
+      // (`{ ...wrapper }`) of a genuine wrapper keeps it. Symbols are ignored by
+      // JSON.stringify and Object.keys, so the brand never leaks into responses.
+      Object.defineProperty(value, kFileField, { value: true, enumerable: true })
+
       // Attach error listener immediately to prevent uncaught exceptions
       // This is critical when there's an async operation before req.file() is called,
       // allowing the file stream to emit errors before user code can attach listeners
@@ -454,7 +496,6 @@ function fastifyMultipart (fastify, options, done) {
 
     function onError (err) {
       lastError = err
-      currentFile = null
     }
 
     function onRequestClose () {
@@ -467,12 +508,19 @@ function fastifyMultipart (fastify, options, done) {
       }
     }
 
-    function cleanup (err) {
-      request.unpipe(bb)
+    function cleanup (err, keepParsing = false) {
+      if (!keepParsing) {
+        request.unpipe(bb)
 
-      if ((err || request.aborted) && currentFile) {
-        currentFile.destroy()
-        currentFile = null
+        if ((err || request.aborted) && currentFile) {
+          // Destroy the file stream with the error so that consumers which
+          // attach their stream handlers after the fact (e.g. after an async
+          // operation) still observe the failure instead of hanging. A plain
+          // destroy() leaves the stream destroyed with no error and no
+          // 'end', which never settles a later pipeline()/toBuffer() call.
+          currentFile.destroy(err)
+          currentFile = null
+        }
       }
 
       ch(err || lastError || null)
@@ -491,7 +539,11 @@ function fastifyMultipart (fastify, options, done) {
     let values = {}
 
     if (attachFieldsToBody === true || attachFieldsToBody === 'keyValues') {
-      parts = this.body ? filesFromFields.call(this, this.body) : []
+      // Only a genuine multipart request carries library-created file wrappers
+      // in its body. A non-multipart body (for example application/json) is
+      // never fed to filesFromFields(), so attacker JSON cannot be type-confused
+      // into an uploaded file.
+      parts = (this.isMultipart() && this.body) ? filesFromFields.call(this, this.body) : []
       values = this.body || {}
     } else {
       parts = this.parts(options)
@@ -501,25 +553,35 @@ function fastifyMultipart (fastify, options, done) {
     const tmpdir = options?.tmpdir || os.tmpdir()
     this.tmpUploads = []
     let i = 0
-    for await (const part of parts) {
-      values = part.fields
+    let target
+    try {
+      for await (const part of parts) {
+        values = part.fields
 
-      if (!part.file) {
-        continue
-      }
+        if (!part.file) {
+          continue
+        }
 
-      const filepath = path.join(tmpdir, generateId() + path.extname(part.filename || ('file' + i++)))
-      const target = createWriteStream(filepath)
-      try {
+        const filepath = path.join(tmpdir, generateId() + safeExtension(part.filename || ('file' + i++)))
+        target = createWriteStream(filepath, { flags: 'wx', mode: 0o600 })
         this.tmpUploads.push(filepath)
         await pump(part.file, target)
+        target = null
         this.savedRequestFiles.push({ ...part, filepath })
-      } catch (err) {
-        target.destroy()
-        await this.cleanRequestFiles()
-        this.log.error({ err }, 'save request file')
-        throw err
       }
+    } catch (err) {
+      target?.destroy()
+      await this.cleanRequestFiles()
+      this.log.error({ err }, 'save request file')
+      throw err
+    }
+
+    // The response lifecycle may have already ended before these files were
+    // saved: the client disconnected while a buffered body was being saved, or
+    // the files were saved after the response finished. In either case no
+    // onResponse or close cleanup will run for them, so clean now.
+    if (this[kResponseEnded]) {
+      await this.cleanRequestFiles()
     }
 
     this[kSavedRequestFilesResult] = {
@@ -540,7 +602,10 @@ function fastifyMultipart (fastify, options, done) {
             yield subField
           }
         }
-        if (!field.file) {
+        // Accept only wrappers the plugin itself branded while parsing a real
+        // multipart part, not any object that merely looks like one by carrying
+        // truthy `file`/`_buf` properties.
+        if (!field || typeof field !== 'object' || field[kFileField] !== true) {
           continue
         }
         if (!field._buf) {
