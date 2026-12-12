@@ -561,7 +561,7 @@ function fastifyMultipart (fastify, options, done) {
         }
 
         const filepath = path.join(tmpdir, generateId() + safeExtension(part.filename || ('file' + i++)))
-        target = createWriteStream(filepath)
+        target = createWriteStream(filepath, { flags: 'wx', mode: 0o600 })
         this.tmpUploads.push(filepath)
         await pump(part.file, target)
         target = null
