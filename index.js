@@ -34,6 +34,7 @@ const InvalidMultipartContentTypeError = createError('FST_INVALID_MULTIPART_CONT
 const InvalidJSONFieldError = createError('FST_INVALID_JSON_FIELD_ERROR', 'a request field is not a valid JSON as declared by its Content-Type', 406)
 const FileBufferNotFoundError = createError('FST_FILE_BUFFER_NOT_FOUND', 'the file buffer was not found', 500)
 const PrematureCloseError = createError('FST_MP_PREMATURE_CLOSE', 'the request was closed before the multipart data was fully parsed', 400)
+const MalformedMultipartError = createError('FST_MP_MALFORMED', 'the multipart data is malformed', 400)
 const NoFormData = createError('FST_NO_FORM_DATA', 'FormData is not available', 500)
 
 function setMultipart (req, _payload, done) {
@@ -189,6 +190,7 @@ function fastifyMultipart (fastify, options, done) {
     RequestFileTooLargeError,
     FileBufferNotFoundError,
     PrematureCloseError,
+    MalformedMultipartError,
     InvalidJSONFieldError,
     NoFormData
   })
@@ -343,7 +345,7 @@ function fastifyMultipart (fastify, options, done) {
       if (!sawData && err.message === 'Unexpected end of multipart data') {
         cleanup()
       } else {
-        cleanup(err)
+        cleanup(new MalformedMultipartError({ cause: err }))
       }
     }
 

@@ -64,5 +64,5 @@ test('truncated multipart body should not hang a delayed part.file consumer', { 
   clearTimeout(timer)
 
   // The request must settle instead of leaving the handler/connection pending.
-  assert.strictEqual(response.statusCode, 500)
+  assert.strictEqual(response.statusCode, 400)
 })
