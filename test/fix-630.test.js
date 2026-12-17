@@ -127,7 +127,7 @@ test('parts() rejects when the multipart data is truncated instead of ending cle
         }
       }
     } catch (err) {
-      t.assert.strictEqual(err.message, 'Unexpected end of multipart data')
+      t.assert.strictEqual(err.code, 'FST_MP_MALFORMED')
       return reply.code(400).send({ error: 'truncated' })
     }
     return reply.send({ error: 'iteration ended cleanly' })

@@ -242,7 +242,7 @@ test('should error if boundary is empty', function (t, done) {
       await req.file()
       reply.code(200).send()
     } catch (error) {
-      t.assert.strictEqual(error.message, 'Multipart: Boundary not found')
+      t.assert.strictEqual(error.code, 'FST_MP_MALFORMED')
       reply.code(500).send()
     }
   })

@@ -65,6 +65,7 @@ interface MultipartErrors {
   RequestFileTooLargeError: FastifyErrorConstructor;
   FileBufferNotFoundError: FastifyErrorConstructor;
   PrematureCloseError: FastifyErrorConstructor;
+  MalformedMultipartError: FastifyErrorConstructor;
   InvalidJSONFieldError: FastifyErrorConstructor;
   NoFormData: FastifyErrorConstructor;
 }
