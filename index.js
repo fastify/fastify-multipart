@@ -24,6 +24,9 @@ const kResponseEnded = Symbol('responseEnded')
 // treat library-created wrappers as uploaded files, never a look-alike object
 // taken from a non-multipart (for example application/json) request body.
 const kFileField = Symbol('fileField')
+// The field wrappers as parsed, kept when attachFieldsToBody is 'keyValues'
+// flattens the body into plain values and buffers.
+const kParsedFields = Symbol('parsedFields')
 
 const PartsLimitError = createError('FST_PARTS_LIMIT', 'reach parts limit', 413)
 const FilesLimitError = createError('FST_FILES_LIMIT', 'reach files limit', 413)
@@ -97,6 +100,10 @@ function fastifyMultipart (fastify, options, done) {
         const body = {}
 
         if (req.body) {
+          // Keep the parsed wrappers: this mode flattens files into buffers, so
+          // saveRequestFiles() has to read them from here and not from the body.
+          req[kParsedFields] = req.body
+
           const reqBodyKeys = Object.keys(req.body)
 
           for (let i = 0; i < reqBodyKeys.length; ++i) {
@@ -542,8 +549,12 @@ function fastifyMultipart (fastify, options, done) {
       // Only a genuine multipart request carries library-created file wrappers
       // in its body. A non-multipart body (for example application/json) is
       // never fed to filesFromFields(), so attacker JSON cannot be type-confused
-      // into an uploaded file.
-      parts = (this.isMultipart() && this.body) ? filesFromFields.call(this, this.body) : []
+      // into an uploaded file. With 'keyValues' the body holds plain values and
+      // buffers, so the wrappers are read from the parsed fields instead.
+      const fields = attachFieldsToBody === 'keyValues'
+        ? (this[kParsedFields] || this.body)
+        : this.body
+      parts = (this.isMultipart() && fields) ? filesFromFields.call(this, fields) : []
       values = this.body || {}
     } else {
       parts = this.parts(options)
@@ -556,7 +567,9 @@ function fastifyMultipart (fastify, options, done) {
     let target
     try {
       for await (const part of parts) {
-        values = part.fields
+        if (attachFieldsToBody !== 'keyValues') {
+          values = part.fields
+        }
 
         if (!part.file) {
           continue
