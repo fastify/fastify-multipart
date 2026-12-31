@@ -63,3 +63,45 @@ test('saveRequestFiles saves the uploaded file when attachFieldsToBody is keyVal
   t.assert.strictEqual(body.mimetype, 'text/plain')
   t.assert.strictEqual(body.content, 'file-content')
 })
+
+test('saveRequestFiles reports the missing buffer when onFile consumed the stream', async function (t) {
+  const fastify = Fastify()
+  t.after(() => fastify.close())
+
+  await fastify.register(multipart, {
+    attachFieldsToBody: 'keyValues',
+    onFile: async function (part) {
+      // Drain the stream without buffering it, which is what onFile users do.
+      for await (const chunk of part.file) { // eslint-disable-line no-unused-vars
+        // nothing to do with the chunk
+      }
+    }
+  })
+
+  fastify.post('/', async function (req) {
+    try {
+      await req.saveRequestFiles()
+      return { threw: false }
+    } catch (err) {
+      return { threw: true, code: err.code }
+    }
+  })
+
+  const payload = '--test\r\n' +
+    'Content-Disposition: form-data; name="upload"; filename="hello.txt"\r\n' +
+    'Content-Type: text/plain\r\n' +
+    '\r\n' +
+    'file-content\r\n' +
+    '--test--\r\n'
+
+  const res = await fastify.inject({
+    method: 'POST',
+    url: '/',
+    headers: { 'content-type': 'multipart/form-data; boundary=test' },
+    payload
+  })
+
+  t.assert.strictEqual(res.statusCode, 200)
+  // Same outcome as attachFieldsToBody: true, where the buffer is equally absent.
+  t.assert.deepStrictEqual(res.json(), { threw: true, code: 'FST_FILE_BUFFER_NOT_FOUND' })
+})
