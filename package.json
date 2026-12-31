@@ -83,7 +83,7 @@
     "noop-stream": "^0.1.0",
     "pump": "^3.0.0",
     "readable-stream": "^4.5.2",
-    "tstyche": "^7.0.0"
+    "tstyche": "^8.0.0"
   },
   "publishConfig": {
     "access": "public"
